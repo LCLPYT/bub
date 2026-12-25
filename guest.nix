@@ -358,6 +358,32 @@ in
       '';
     };
 
+    # virtiofsd keeps a host file descriptor open for every inode the guest caches. 
+    # Without memory pressure the guest never evicts them, until virtiofsd hits its limit and everything fails with "Too many open files in system".
+    systemd.services.bub-inode-reclaim = lib.mkIf (!isDarwinHost) {
+      description = "Drop cached inodes before virtiofsd runs out of file descriptors";
+      wantedBy = [ "multi-user.target" ];
+      unitConfig.RequiresMountsFor = [ "/run/bub/meta" ];
+      serviceConfig.Restart = "always";
+      # Only use bash builtins: once the limit is hit, no program can be started from the store anymore.
+      script = ''
+        threshold=$(($(</run/bub/meta/nofile) / 2))
+
+        # Nothing is ever written to this pipe, so reading from it with a timeout sleeps.
+        exec {never}<> <(:)
+
+        while true; do
+          read -r -t 0.5 -u "$never" || true
+
+          slabinfo=$(</proc/slabinfo)
+          if [[ $slabinfo =~ $'\n'fuse_inode\ +([0-9]+) ]] && ((BASH_REMATCH[1] > threshold)); then
+            echo "dropping ''${BASH_REMATCH[1]} cached inodes (threshold $threshold)"
+            echo 2 > /proc/sys/vm/drop_caches
+          fi
+        done
+      '';
+    };
+
     environment.enableAllTerminfo = true;
     environment.systemPackages = with pkgs; [
       bubSession

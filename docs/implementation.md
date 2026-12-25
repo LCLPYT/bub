@@ -148,6 +148,19 @@ line per mount, written by bub-vm in sorted order so parents are mounted before 
 
 Finally it touches `/run/bub/ready`.
 
+### bub-inode-reclaim.service
+
+Linux hosts only.
+virtiofsd keeps a host file descriptor open for every inode the guest has cached, not just for open files.
+The guest only evicts inodes under memory pressure, so crawling large trees such as `/nix/store` can exhaust the limit of virtiofsd.
+The guest then sees `Too many open files in system` (`ENFILE`), and raising limits in the guest doesn't help.
+
+The service checks the number of cached FUSE inodes twice per second. Above half of the limit in `/run/bub/meta/nofile` it drops the dentry and inode caches, which closes the descriptors.
+Inodes that are in use stay cached.
+The loop only uses bash builtins, since no program can be started from the store once the limit is hit.
+
+`--inode-file-handles` would avoid the descriptors, but virtiofsd needs `CAP_DAC_READ_SEARCH` for it.
+
 ### bub-session
 
 The command executed for every SSH session:
@@ -271,8 +284,8 @@ QEMU (Linux):
 
 - One `virtiofsd` per share (`--sandbox=none --cache=auto`): `ro-store` for `/nix/store`, `meta` and read-only
   home shares with `--readonly`, the others writable. bub-vm waits up to 5 seconds for all sockets to appear.
-- Extra arguments: user mode networking with the project MAC (if `network` is set), `vhost-vsock-pci` with the project CID and a
-  `vhost-user-fs-pci` device per share.
+- `meta/nofile` contains the open file limit of each virtiofsd: the hard limit of the host, at most 1000000. It is read by `bub-inode-reclaim.service`.
+- Extra arguments: user mode networking with the project MAC (if `network` is set), `vhost-vsock-pci` with the project CID and a `vhost-user-fs-pci` device per share.
 
 vfkit (macOS):
 

@@ -1,5 +1,6 @@
 """Lifecycle of the VM of one project: state setup, starting the hypervisor, waiting for SSH and stopping."""
 import os
+import resource
 import shutil
 import signal
 import subprocess
@@ -13,6 +14,15 @@ from .util import die, kill, log, pid_alive, read_text, tail, wait_until
 POWEROFF = "/run/wrappers/bin/sudo /run/current-system/sw/bin/systemctl poweroff"
 # Primary group of the guest user ("users"). Unprivileged virtiofsd can't create files as another gid.
 GUEST_GID = 100
+# virtiofsd raises its open file limit to this, or to the hard limit if that is lower.
+VIRTIOFSD_MAX_NOFILE = 1000000
+
+
+def virtiofsd_nofile():
+    """The open file limit each virtiofsd ends up with."""
+    hard = resource.getrlimit(resource.RLIMIT_NOFILE)[1]
+
+    return VIRTIOFSD_MAX_NOFILE if hard == resource.RLIM_INFINITY else min(hard, VIRTIOFSD_MAX_NOFILE)
 
 
 class Vm:
@@ -83,6 +93,9 @@ class Vm:
             pids.write(f"{pid}\n")
 
     def qemu_args(self, shares):
+        # Read by bub-inode-reclaim in the guest.
+        (self.state.meta / "nofile").write_text(f"{virtiofsd_nofile()}\n")
+
         self.start_virtiofsd("ro-store", "/nix/store", readonly=True)
 
         sockets = [self.state / "virtiofs-ro-store.sock"]
